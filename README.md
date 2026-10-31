@@ -200,7 +200,7 @@ fm-update           Vom Auto-Update-Timer aufgerufen: Update auf neuesten Releas
 install.sh          Richtet fm ein (venv, Menüeintrag, PATH, Auto-Update-Timer)
 uninstall.sh         Macht install.sh rückgängig (Repo/venv bleiben erhalten)
 requirements.txt    Python-Abhängigkeiten (PySide6, pyte, psutil)
-assets/             Screenshots fürs README
+assets/             Screenshots fürs README, Logo für „Über fm“
 ```
 
 ## Lizenz

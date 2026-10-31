@@ -75,6 +75,7 @@ from PySide6.QtGui import (
     QImageReader,
     QKeySequence,
     QPainter,
+    QPainterPath,
     QPixmap,
     QShortcut,
 )
@@ -4664,6 +4665,87 @@ class UpdateWorker(QObject):
         self.finished.emit(check_and_apply_update())
 
 
+ABOUT_LOGO = REPO_DIR / "assets" / "paeffgen-it-logo.jpg"
+
+
+def _rounded_logo(path: Path, width: int, radius: int, dpr: float) -> QPixmap | None:
+    """Logo auf 'width' (logische Pixel) skaliert, mit abgerundeten Ecken
+    und passend zur Bildschirmauflösung (dpr), damit es auf HiDPI nicht
+    verwaschen wirkt."""
+    source = QPixmap(str(path))
+    if source.isNull():
+        return None
+    scaled = source.scaledToWidth(int(width * dpr), Qt.SmoothTransformation)
+    scaled.setDevicePixelRatio(dpr)
+    out = QPixmap(scaled.size())
+    out.setDevicePixelRatio(dpr)
+    out.fill(Qt.transparent)
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.Antialiasing)
+    clip = QPainterPath()
+    clip.addRoundedRect(QRectF(0, 0, width, scaled.height() / dpr), radius, radius)
+    painter.setClipPath(clip)
+    painter.drawPixmap(0, 0, scaled)
+    painter.end()
+    return out
+
+
+class AboutDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Über fm")
+        self.setFixedWidth(460)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 18)
+        layout.setSpacing(10)
+
+        logo = _rounded_logo(ABOUT_LOGO, 412, 12, self.devicePixelRatioF())
+        if logo is not None:
+            logo_label = QLabel(self)
+            logo_label.setPixmap(logo)
+            logo_label.setAlignment(Qt.AlignCenter)
+            layout.addWidget(logo_label)
+            layout.addSpacing(6)
+
+        title = QLabel(f"fm  <span style='color:{_TEXT_MUTED}; font-weight:400;'>"
+                       f"{current_version() or 'Entwicklungsstand'}</span>", self)
+        title.setStyleSheet("font-size: 22px; font-weight: 700;")
+        title.setAlignment(Qt.AlignCenter)
+        layout.addWidget(title)
+
+        subtitle = QLabel("Dual-Pane Dateimanager mit Projekt-Scaffolder", self)
+        subtitle.setAlignment(Qt.AlignCenter)
+        layout.addWidget(subtitle)
+
+        features = QLabel(
+            "Kopieren/Ausschneiden/Einfügen, Drag & Drop (Strg+Ziehen = Kopieren), "
+            "Papierkorb, Vorschau und Projekt-Generator (F7).", self)
+        features.setWordWrap(True)
+        features.setAlignment(Qt.AlignCenter)
+        features.setStyleSheet(f"color: {_TEXT_MUTED};")
+        layout.addWidget(features)
+
+        layout.addSpacing(6)
+        credit = QLabel("Konzeption, Entwicklung und Design by <b>Peter Päffgen</b>", self)
+        credit.setAlignment(Qt.AlignCenter)
+        credit.setStyleSheet(f"color: {_ACCENT}; font-size: 14px;")
+        layout.addWidget(credit)
+
+        company = QLabel(
+            "Päffgen IT | Vulkaneifel | "
+            f"<a href='https://www.paeffgen-it.de' style='color:{_TEXT_MUTED};'>www.paeffgen-it.de</a>"
+            " · GPL-3.0-or-later", self)
+        company.setAlignment(Qt.AlignCenter)
+        company.setOpenExternalLinks(True)
+        company.setStyleSheet(f"color: {_TEXT_MUTED}; font-size: 11px;")
+        layout.addWidget(company)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok, self)
+        buttons.accepted.connect(self.accept)
+        layout.addWidget(buttons)
+
+
 class MainWindow(QMainWindow):
     def __init__(self, start_path: Path):
         super().__init__()
@@ -4896,12 +4978,7 @@ class MainWindow(QMainWindow):
         help_menu.addAction("Über fm", self._show_about)
 
     def _show_about(self) -> None:
-        QMessageBox.about(
-            self, "Über fm",
-            f"fm {current_version() or '(Entwicklungsstand)'} — Dual-Pane Dateimanager mit Projekt-Scaffolder\n\n"
-            "Kopieren/Ausschneiden/Einfügen, Drag & Drop (Strg+Ziehen = "
-            "Kopieren), Papierkorb, Vorschau und Projekt-Generator (F7).",
-        )
+        AboutDialog(self).exec()
 
     def _set_active(self, pane: FilePane) -> None:
         self.active_pane = pane
