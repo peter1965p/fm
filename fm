@@ -1,3 +1,13 @@
 #!/bin/bash
+# Startet fm. Gibt es ein System-PySide6 zur selben Python-Version (z. B. Arch/Visual Death OS), nimmt fm dessen Qt:
+# Dann sieht fm genau wie Dolphin aus (Breeze-Stil, Farben und Symbole des Systems). Sonst läuft das PySide6 aus dem venv.
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "$DIR/venv/bin/python3" "$DIR/fm.py" "$@"
+PY="$DIR/venv/bin/python3"
+SYS=$(/usr/bin/python3 - "$("$PY" -c 'import sys;print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" <<'PYEOF' 2>/dev/null
+import importlib.util, sys, sysconfig
+if "%d.%d" % sys.version_info[:2] == sys.argv[1] and importlib.util.find_spec("PySide6"):
+    print(sysconfig.get_paths()["purelib"])
+PYEOF
+)
+[ -n "$SYS" ] && export PYTHONPATH="$SYS${PYTHONPATH:+:$PYTHONPATH}"
+exec "$PY" "$DIR/fm.py" "$@"

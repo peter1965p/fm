@@ -23,13 +23,16 @@ mkdir -p "$HOME/.local/bin"
 ln -sf "$REPO_DIR/fm" "$HOME/.local/bin/fm"
 
 mkdir -p "$HOME/.local/share/applications"
+ICON=system-file-manager
+[ -e /usr/share/icons/hicolor/48x48/apps/visualdeath-dateien.png ] && ICON=visualdeath-dateien
 cat > "$HOME/.local/share/applications/fm.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=fm
-Comment=Dual-Pane Dateimanager mit Terminal, Archiven und Projekt-Scaffolder
+Name=Visual Death Dateien
+GenericName=Dateimanager
+Comment=Dateimanager im Dolphin-Look mit geteilter Ansicht, Terminal, Archiven und Projekt-Generator
 Exec=$REPO_DIR/fm %f
-Icon=system-file-manager
+Icon=$ICON
 Terminal=false
 Categories=System;FileTools;FileManager;
 MimeType=inode/directory;

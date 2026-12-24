@@ -1,7 +1,13 @@
-# fm
+# fm — Visual Death Dateien
 
-Ein Dual-Pane-Dateimanager für Linux (PySide6/Qt), mit eingebettetem Terminal,
-Archiv-Unterstützung und einem Projekt-Generator für neue Entwicklungsprojekte.
+Ein Dateimanager für Linux (PySide6/Qt) im Dolphin-Look, mit geteilter Ansicht („Teilen“ zeigt zwei Ordner nebeneinander),
+eingebettetem Terminal, Archiv-Unterstützung und einem Projekt-Generator für neue Entwicklungsprojekte.
+
+**Aussehen (ab 1.1):** Obere Leiste mit Zurück/Vor, Ansicht (Symbole/Details), Pfadleiste mit Stift, „Teilen“, Suche und Menü;
+links die Orte-Leiste mit *Orte*, *Fremdgerät*, *Zuletzt verwendet* und *Geräte* (mit Belegungsbalken); unten die Statuszeile
+(„3 Ordner, 9 Dateien (245,8 KiB)“) mit Symbolgrößen-Regler. Gibt es ein System-PySide6 (z. B. Arch, Visual Death OS), nutzt fm
+dessen Qt: Dann kommen Stil, Farben und Symbole direkt vom System, genau wie bei Dolphin. Sonst läuft fm mit dem eigenen dunklen
+Thema. Versteckte Dateien: Strg+H. Die Screenshots unten zeigen noch die frühere Oberfläche.
 
 ## Screenshots
 

@@ -92,6 +92,7 @@ from PySide6.QtWidgets import (
     QFileIconProvider,
     QFileSystemModel,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -109,10 +110,12 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSpinBox,
     QSplitter,
     QStackedWidget,
     QStatusBar,
+    QStyleFactory,
     QTabBar,
     QTableWidget,
     QTableWidgetItem,
@@ -1691,6 +1694,39 @@ def create_archive(sources: list[Path], dest: Path, fmt: str) -> None:
             tf.add(src, arcname=src.name)
 
 
+def format_kib(num_bytes: int) -> str:
+    """Größe wie in Dolphin: „245,8 KiB“, mit Komma."""
+    wert, einheit = float(num_bytes), "B"
+    for einheit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if wert < 1024 or einheit == "TiB":
+            break
+        wert /= 1024
+    text = f"{wert:.0f}" if einheit == "B" else f"{wert:.1f}".replace(".", ",")
+    return f"{text} {einheit}"
+
+
+RECENT_FILE = Path.home() / ".config" / "fm" / "zuletzt.json"
+
+
+def recent_load() -> dict:
+    try:
+        d = json.loads(RECENT_FILE.read_text())
+        return {"orte": [str(x) for x in d.get("orte", [])][:10], "dateien": [str(x) for x in d.get("dateien", [])][:10]}
+    except (OSError, ValueError, AttributeError):
+        return {"orte": [], "dateien": []}
+
+
+def recent_add(art: str, path: Path) -> None:
+    d = recent_load()
+    liste = [x for x in d[art] if x != str(path)]
+    d[art] = [str(path)] + liste[:9]
+    try:
+        RECENT_FILE.parent.mkdir(parents=True, exist_ok=True)
+        RECENT_FILE.write_text(json.dumps(d))
+    except OSError:
+        pass
+
+
 def human_size(num_bytes: int) -> str:
     size = float(num_bytes)
     for unit in ("B", "KB", "MB", "GB", "TB"):
@@ -2148,25 +2184,39 @@ class PreviewDialog(QDialog):
 # Breadcrumb + Pane
 # --------------------------------------------------------------------------
 
-class BreadcrumbBar(QWidget):
+class BreadcrumbBar(QFrame):
+    """Pfadleiste wie in Dolphin: Ordner als flache Knöpfe mit Pfeilen, Stift rechts zum Eintippen."""
+
     def __init__(self, on_navigate, parent=None):
         super().__init__(parent)
         self._on_navigate = on_navigate
+        self.setFrameShape(QFrame.StyledPanel)
+        self.setFrameShadow(QFrame.Sunken)
+        self.setMinimumHeight(30)
         self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(4, 2, 4, 2)
-        self._layout.setSpacing(2)
-
-        self._edit = QLineEdit(self)
-        self._edit.hide()
-        self._edit.returnPressed.connect(self._commit_edit)
-        self._layout.addWidget(self._edit)
+        self._layout.setContentsMargins(4, 1, 2, 1)
+        self._layout.setSpacing(0)
 
         self._crumb_container = QWidget(self)
         self._crumb_layout = QHBoxLayout(self._crumb_container)
         self._crumb_layout.setContentsMargins(0, 0, 0, 0)
         self._crumb_layout.setSpacing(0)
         self._layout.addWidget(self._crumb_container)
+
+        self._edit = QLineEdit(self)
+        self._edit.setFrame(False)
+        self._edit.hide()
+        self._edit.returnPressed.connect(self._commit_edit)
+        self._edit.editingFinished.connect(self._leave_edit)
+        self._layout.addWidget(self._edit, 1)
         self._layout.addStretch(1)
+
+        self._pencil = QToolButton(self)
+        self._pencil.setAutoRaise(True)
+        self._pencil.setIcon(QIcon.fromTheme("document-edit"))
+        self._pencil.setToolTip("Pfad eingeben (Strg+L)")
+        self._pencil.clicked.connect(self.focus_edit)
+        self._layout.addWidget(self._pencil)
 
         self.set_path(Path.home())
 
@@ -2178,28 +2228,33 @@ class BreadcrumbBar(QWidget):
     def _rebuild_crumbs(self) -> None:
         while self._crumb_layout.count():
             item = self._crumb_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            w = item.widget()
+            if w:
+                w.setParent(None)
+                w.deleteLater()
 
         parts = self._path.parts
-        accum = Path(parts[0]) if parts else Path("/")
+        accum = Path("/")
         for i, part in enumerate(parts):
+            accum = Path(part) if i == 0 else accum / part
             if i == 0:
-                label_text = part if part != "/" else "/"
-                accum = Path(part)
-            else:
-                accum = accum / part
-                label_text = part
-
-            btn = QLabel(f"<a href='#' style='text-decoration:none; color:{_ACCENT};'>{label_text}</a>")
-            btn.setTextInteractionFlags(Qt.TextBrowserInteraction)
-            btn.linkActivated.connect(lambda _, p=accum: self._on_navigate(p))
+                pfeil = QLabel("", self._crumb_container)
+                pfeil.setPixmap(QIcon.fromTheme("go-next").pixmap(14, 14))
+                self._crumb_layout.addWidget(pfeil)
+            btn = QToolButton(self._crumb_container)
+            btn.setAutoRaise(True)
+            btn.setText(part if i else "/")
+            btn.setCursor(Qt.PointingHandCursor)
+            if i == len(parts) - 1:
+                font = btn.font()
+                font.setBold(True)
+                btn.setFont(font)
+            btn.clicked.connect(lambda _=False, p=accum: self._on_navigate(p))
             self._crumb_layout.addWidget(btn)
-
-            if i < len(parts) - 1:
-                sep = QLabel(" / ")
-                sep.setStyleSheet(f"color: {_TEXT_MUTED};")
-                self._crumb_layout.addWidget(sep)
+            if i < len(parts) - 1 and i > 0:
+                pfeil = QLabel("", self._crumb_container)
+                pfeil.setPixmap(QIcon.fromTheme("go-next").pixmap(14, 14))
+                self._crumb_layout.addWidget(pfeil)
 
     def focus_edit(self) -> None:
         self._crumb_container.hide()
@@ -2207,13 +2262,16 @@ class BreadcrumbBar(QWidget):
         self._edit.setFocus()
         self._edit.selectAll()
 
+    def _leave_edit(self) -> None:
+        self._edit.hide()
+        self._crumb_container.show()
+
     def _commit_edit(self) -> None:
         text = self._edit.text().strip()
         candidate = Path(text).expanduser()
         if candidate.is_dir():
             self._on_navigate(candidate)
-        self._edit.hide()
-        self._crumb_container.show()
+        self._leave_edit()
         self.set_path(self._path)
 
 
@@ -2951,45 +3009,30 @@ class BookmarksPanel(QWidget):
     Drive via GNOME Online Accounts). Favoriten persistieren nach
     ~/.config/fm/bookmarks.json, der Rest wird live abgefragt."""
 
-    SECTION_FOLDERS = "Ordner"
-    SECTION_FAVORITES = "Favoriten"
-    SECTION_DRIVES = "Laufwerke"
-    SECTION_NETWORK = "Netzwerk"
-    SECTION_CLOUD = "Cloud"
+    SECTION_FOLDERS = "Orte"
+    SECTION_REMOTE = "Fremdgerät"
+    SECTION_RECENT = "Zuletzt verwendet"
+    SECTION_DRIVES = "Geräte"
+    SECTION_FAVORITES = SECTION_FOLDERS   # Favoriten stehen bei den Orten
+    SECTION_NETWORK = SECTION_REMOTE      # Netzwerk und Cloud stehen unter Fremdgerät
+    SECTION_CLOUD = SECTION_REMOTE
+    ICONS = {"Persönlicher Ordner": "user-home", "Schreibtisch": "user-desktop", "Dokumente": "folder-documents",
+             "Downloads": "folder-download", "Musik": "folder-music", "Bilder": "folder-pictures", "Videos": "folder-videos"}
 
     def __init__(self, navigate_callback, get_active_dir, parent=None):
         super().__init__(parent)
         self.navigate_callback = navigate_callback
         self.get_active_dir = get_active_dir
+        self.open_file_callback = open_with_default_app
         self.bookmarks: list[Path] = load_bookmarks()
-
-        header = QWidget(self)
-        header.setFixedHeight(22)
-        header.setStyleSheet(_FLAT_HEADER_BG)
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(8, 0, 4, 0)
-        header_layout.setSpacing(2)
-        title = QLabel("Orte", header)
-        title.setStyleSheet(_FLAT_TITLE_STYLE)
-        refresh_btn = QToolButton(header)
-        refresh_btn.setText("⟳")
-        refresh_btn.setToolTip("Laufwerke/Netzwerk/Cloud aktualisieren")
-        refresh_btn.setStyleSheet(_FLAT_BUTTON_STYLE)
-        refresh_btn.clicked.connect(self.refresh_all)
-        add_btn = QToolButton(header)
-        add_btn.setText("+")
-        add_btn.setToolTip("Aktuellen Ordner zu Favoriten hinzufügen (Strg+D)")
-        add_btn.setStyleSheet(_FLAT_BUTTON_STYLE)
-        add_btn.clicked.connect(self.add_current)
-        header_layout.addWidget(title)
-        header_layout.addStretch()
-        header_layout.addWidget(refresh_btn)
-        header_layout.addWidget(add_btn)
 
         self.tree = QTreeWidget(self)
         self.tree.setHeaderHidden(True)
-        self.tree.setIndentation(12)
-        self.tree.setStyleSheet(f"QTreeWidget {{ background-color: {_SIDEBAR}; }}")
+        self.tree.setIndentation(0)
+        self.tree.setRootIsDecorated(False)
+        self.tree.setIconSize(QSize(22, 22))
+        self.tree.setFrameShape(QFrame.NoFrame)
+        self.tree.setUniformRowHeights(False)
         self.tree.itemClicked.connect(self._on_item_clicked)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_context_menu)
@@ -2997,29 +3040,74 @@ class BookmarksPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(header)
         layout.addWidget(self.tree)
 
         self._sections: dict[str, QTreeWidgetItem] = {}
-        for name in (self.SECTION_FOLDERS, self.SECTION_FAVORITES, self.SECTION_DRIVES, self.SECTION_NETWORK, self.SECTION_CLOUD):
+        for name in (self.SECTION_FOLDERS, self.SECTION_REMOTE, self.SECTION_RECENT, self.SECTION_DRIVES):
             section_item = QTreeWidgetItem([name])
-            section_item.setFlags(Qt.ItemIsEnabled)  # Header: nicht klickbar/selektierbar als Ort
+            section_item.setFlags(Qt.ItemIsEnabled)  # Kopfzeile: nicht anklickbar
             font = section_item.font(0)
-            font.setBold(True)
+            font.setPointSizeF(font.pointSizeF() * 0.9)
             section_item.setFont(0, font)
-            section_item.setForeground(0, QColor(_TEXT_MUTED))
+            section_item.setForeground(0, QColor(130, 135, 145))
+            section_item.setSizeHint(0, QSize(0, 34))
             self.tree.addTopLevelItem(section_item)
             section_item.setExpanded(True)
             self._sections[name] = section_item
 
         self.refresh_all()
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._refresh_drives)
+        self._timer.start(20000)
+
+    def _clear_group(self, section: QTreeWidgetItem, grp: str) -> None:
+        for i in reversed(range(section.childCount())):
+            d = section.child(i).data(0, Qt.UserRole) or {}
+            if d.get("grp") == grp:
+                section.takeChild(i)
+
+    def _tag_new(self, section: QTreeWidgetItem, grp: str) -> None:
+        for i in range(section.childCount()):
+            c = section.child(i)
+            d = c.data(0, Qt.UserRole) or {}
+            if "grp" not in d:
+                c.setData(0, Qt.UserRole, {**d, "grp": grp})
 
     def refresh_all(self) -> None:
         self._refresh_folders()
-        self._refresh_favorites()
-        self._refresh_drives()
         self._refresh_network()
         self._refresh_cloud()
+        self._refresh_recent()
+        self._refresh_drives()
+
+    def note_place(self, path: Path) -> None:
+        recent_add("orte", path)
+        self._refresh_recent()
+
+    def note_file(self, path: Path) -> None:
+        recent_add("dateien", path)
+        self._refresh_recent()
+
+    def _refresh_recent(self) -> None:
+        section = self._sections[self.SECTION_RECENT]
+        section.takeChildren()
+        d = recent_load()
+        for titel, icon, art in (("Zuletzt geöffnete Dateien", "document-open-recent", "dateien"), ("Zuletzt verwendete Orte", "folder-open-recent", "orte")):
+            eltern = QTreeWidgetItem([titel])
+            eltern.setIcon(0, QIcon.fromTheme(icon))
+            eltern.setSizeHint(0, QSize(0, 30))
+            eltern.setData(0, Qt.UserRole, {"kind": "toggle"})
+            section.addChild(eltern)
+            for pfad in d[art]:
+                pf = Path(pfad)
+                if not pf.exists():
+                    continue
+                kind = "path" if art == "orte" else "file"
+                kind_item = QTreeWidgetItem(["    " + (pf.name or str(pf))])
+                kind_item.setToolTip(0, str(pf))
+                kind_item.setSizeHint(0, QSize(0, 26))
+                kind_item.setData(0, Qt.UserRole, {"kind": kind, "path": str(pf)})
+                eltern.addChild(kind_item)
 
     # ----------------------------------------------------------------
     # Ordner (Home + XDG-Standardordner: Schreibtisch/Dokumente/...)
@@ -3030,22 +3118,34 @@ class BookmarksPanel(QWidget):
         section.takeChildren()
         for label, path in list_standard_folders():
             item = QTreeWidgetItem([label])
+            item.setIcon(0, QIcon.fromTheme(self.ICONS.get(label, "folder")))
             item.setToolTip(0, str(path))
+            item.setSizeHint(0, QSize(0, 30))
             item.setData(0, Qt.UserRole, {"kind": "path", "path": str(path)})
             section.addChild(item)
-
-    # ----------------------------------------------------------------
-    # Favoriten
-    # ----------------------------------------------------------------
-
-    def _refresh_favorites(self) -> None:
-        section = self._sections[self.SECTION_FAVORITES]
-        section.takeChildren()
         for path in self.bookmarks:
             item = QTreeWidgetItem([path.name or str(path)])
+            item.setIcon(0, QIcon.fromTheme("folder-bookmark"))
             item.setToolTip(0, str(path))
-            item.setData(0, Qt.UserRole, {"kind": "path", "path": str(path)})
+            item.setSizeHint(0, QSize(0, 30))
+            item.setData(0, Qt.UserRole, {"kind": "path", "path": str(path), "fav": True})
             section.addChild(item)
+        trash = Path.home() / ".local/share/Trash/files"
+        if trash.is_dir():
+            item = QTreeWidgetItem(["Papierkorb"])
+            item.setIcon(0, QIcon.fromTheme("user-trash"))
+            item.setSizeHint(0, QSize(0, 30))
+            item.setData(0, Qt.UserRole, {"kind": "path", "path": str(trash)})
+            section.addChild(item)
+
+    def _refresh_favorites(self) -> None:
+        self._refresh_folders()
+
+    def _add_path(self, path: Path) -> None:
+        if path not in self.bookmarks:
+            self.bookmarks.append(path)
+            save_bookmarks(self.bookmarks)
+            self._refresh_folders()
 
     def add_current(self) -> None:
         path = self.get_active_dir()
@@ -3068,10 +3168,34 @@ class BookmarksPanel(QWidget):
         section = self._sections[self.SECTION_DRIVES]
         section.takeChildren()
         for label, path, device in list_drive_places():
-            item = QTreeWidgetItem([label])
+            item = QTreeWidgetItem([""])
             item.setToolTip(0, str(path))
+            item.setSizeHint(0, QSize(0, 42))
             item.setData(0, Qt.UserRole, {"kind": "path", "path": str(path), "device": device})
             section.addChild(item)
+            box = QWidget()
+            box.setAttribute(Qt.WA_TransparentForMouseEvents)
+            v = QVBoxLayout(box)
+            v.setContentsMargins(10, 2, 10, 4)
+            v.setSpacing(3)
+            zeile = QHBoxLayout()
+            zeile.setSpacing(8)
+            ikon = QLabel()
+            ikon.setPixmap(QIcon.fromTheme("drive-harddisk").pixmap(22, 22))
+            zeile.addWidget(ikon)
+            zeile.addWidget(QLabel(label), 1)
+            v.addLayout(zeile)
+            balken = QProgressBar()
+            balken.setTextVisible(False)
+            balken.setFixedHeight(4)
+            try:
+                nutzung = shutil.disk_usage(path)
+                balken.setValue(int(nutzung.used * 100 / nutzung.total) if nutzung.total else 0)
+                item.setToolTip(0, f"{path}\n{format_kib(nutzung.free)} frei von {format_kib(nutzung.total)}")
+            except OSError:
+                balken.setValue(0)
+            v.addWidget(balken)
+            self.tree.setItemWidget(item, 0, box)
 
     def _unmount_drive(self, device: str) -> None:
         if not device:
@@ -3093,9 +3217,11 @@ class BookmarksPanel(QWidget):
     # ----------------------------------------------------------------
 
     def _refresh_network(self) -> None:
-        section = self._sections[self.SECTION_NETWORK]
-        section.takeChildren()
-        connect_item = QTreeWidgetItem(["+ Verbinden …"])
+        section = self._sections[self.SECTION_REMOTE]
+        self._clear_group(section, "network")
+        connect_item = QTreeWidgetItem(["Netzwerk verbinden …"])
+        connect_item.setIcon(0, QIcon.fromTheme("network-workgroup"))
+        connect_item.setSizeHint(0, QSize(0, 30))
         connect_item.setData(0, Qt.UserRole, {"kind": "action", "action": "connect_network"})
         section.addChild(connect_item)
         root = gvfs_root()
@@ -3104,9 +3230,12 @@ class BookmarksPanel(QWidget):
                 if entry.name.startswith(("google-drive:", "onedrive:", "owncloud:")):
                     continue  # eigener Cloud-Abschnitt zeigt diese
                 item = QTreeWidgetItem([humanize_gvfs_name(entry.name)])
+                item.setIcon(0, QIcon.fromTheme("folder-remote"))
+                item.setSizeHint(0, QSize(0, 30))
                 item.setToolTip(0, str(entry))
                 item.setData(0, Qt.UserRole, {"kind": "path", "path": str(entry), "gio_mount": True})
                 section.addChild(item)
+        self._tag_new(section, "network")
 
     def _connect_network(self) -> None:
         dialog = NetworkConnectDialog(self)
@@ -3151,8 +3280,8 @@ class BookmarksPanel(QWidget):
     # ----------------------------------------------------------------
 
     def _refresh_cloud(self) -> None:
-        section = self._sections[self.SECTION_CLOUD]
-        section.takeChildren()
+        section = self._sections[self.SECTION_REMOTE]
+        self._clear_group(section, "cloud")
         any_entries = False
 
         for remote, backend_type, display_name in list_rclone_cloud_remotes():
@@ -3166,20 +3295,27 @@ class BookmarksPanel(QWidget):
                 label = f"{display_name} — {remote} (rclone){' ●' if mounted else ''}"
                 action_data = {"kind": "action", "action": "open_rclone", "remote": remote}
             item = QTreeWidgetItem([label])
+            item.setIcon(0, QIcon.fromTheme("folder-cloud"))
+            item.setSizeHint(0, QSize(0, 30))
             item.setData(0, Qt.UserRole, action_data)
             section.addChild(item)
             any_entries = True
 
         for account_id, label in list_google_accounts():
-            item = QTreeWidgetItem([f"Google Drive — {label} (GOA, nur falls freigegeben)"])
+            item = QTreeWidgetItem([f"Google Drive — {label} (GOA)"])
+            item.setIcon(0, QIcon.fromTheme("folder-cloud"))
+            item.setSizeHint(0, QSize(0, 30))
             item.setData(0, Qt.UserRole, {"kind": "action", "action": "open_google", "account_id": account_id})
             section.addChild(item)
             any_entries = True
 
         if not any_entries:
-            item = QTreeWidgetItem(["+ Google Drive verbinden …"])
+            item = QTreeWidgetItem(["Google Drive verbinden …"])
+            item.setIcon(0, QIcon.fromTheme("folder-cloud"))
+            item.setSizeHint(0, QSize(0, 30))
             item.setData(0, Qt.UserRole, {"kind": "action", "action": "connect_google"})
             section.addChild(item)
+        self._tag_new(section, "cloud")
 
     def _connect_google(self) -> None:
         if shutil.which("gnome-control-center") is None:
@@ -3311,7 +3447,13 @@ class BookmarksPanel(QWidget):
         data = item.data(0, Qt.UserRole)
         if not data:
             return
-        if data["kind"] == "path":
+        if data["kind"] == "toggle":
+            item.setExpanded(not item.isExpanded())
+        elif data["kind"] == "file":
+            path = Path(data["path"])
+            if path.exists():
+                self.open_file_callback(path)
+        elif data["kind"] == "path":
             path = Path(data["path"])
             if path.is_dir():
                 self.navigate_callback(path)
@@ -3331,20 +3473,21 @@ class BookmarksPanel(QWidget):
     def _show_context_menu(self, pos) -> None:
         item = self.tree.itemAt(pos)
         if item is None or item.parent() is None:
-            return  # Section-Header selbst hat kein Kontextmenü
+            return  # Kopfzeilen haben kein Kontextmenü
         data = item.data(0, Qt.UserRole)
         if not data:
             return
-        section_name = item.parent().text(0)
         menu = QMenu(self)
-        if section_name == self.SECTION_FAVORITES:
+        if data.get("fav"):
             menu.addAction("Entfernen", lambda: self._remove_favorite(Path(data["path"])))
-        elif section_name == self.SECTION_DRIVES:
+        elif "device" in data:
             menu.addAction("Aushängen", lambda: self._unmount_drive(data.get("device", "")))
-        elif section_name == self.SECTION_NETWORK and data["kind"] == "path":
+        elif data.get("grp") == "network" and data["kind"] == "path":
             menu.addAction("Trennen", lambda: self._unmount_gio_path(Path(data["path"])))
-        elif section_name == self.SECTION_CLOUD and data.get("action") == "open_rclone":
+        elif data.get("grp") == "cloud" and data.get("action") == "open_rclone":
             menu.addAction("Trennen", lambda: self._disconnect_rclone(data["remote"]))
+        elif data["kind"] == "path" and not data.get("fav") and data.get("grp") is None and item.parent() is self._sections[self.SECTION_FOLDERS]:
+            menu.addAction("Zu Favoriten hinzufügen", lambda: self._add_path(Path(data["path"])))
         if not menu.isEmpty():
             menu.exec(self.tree.viewport().mapToGlobal(pos))
 
@@ -3356,10 +3499,17 @@ class FilePane(QWidget):
         self._status_callback = status_callback
         self.clipboard = clipboard
         self.sibling: "FilePane | None" = None  # anderes Pane, für Auto-Refresh
+        self.on_navigated: list = []     # Rückrufe (pane, pfad) nach jedem Ordnerwechsel
+        self.on_file_opened: list = []   # Rückrufe (pfad) beim Öffnen einer Datei
+        self.on_view_mode: list = []     # Rückrufe (modus) beim Umschalten der Ansicht
+        self._hist: list[Path] = []
+        self._hpos = -1
+        self._folder_stats = (0, 0, 0)   # Ordner, Dateien, Bytes
+        self._show_hidden = False
 
         self.model = QFileSystemModel(self)
         self.model.setRootPath(QDir.rootPath())
-        self.model.setFilter(QDir.AllEntries | QDir.NoDotAndDotDot | QDir.Hidden)
+        self.model.setFilter(QDir.AllEntries | QDir.NoDotAndDotDot)  # wie Dolphin: Versteckte erst auf Wunsch (Strg+H)
         self.model.setReadOnly(False)  # Standard ist True -> Umbenennen (F2) wird verweigert
         self.model.setIconProvider(ThumbnailIconProvider())
 
@@ -3393,8 +3543,8 @@ class FilePane(QWidget):
         self.grid_view.setSelectionModel(self.selection_model)
         self.grid_view.setRootIndex(self.model.index(str(start_path)))
         self.grid_view.setViewMode(QListView.IconMode)
-        self.grid_view.setIconSize(QSize(72, 72))
-        self.grid_view.setGridSize(QSize(110, 100))
+        self.grid_view.setIconSize(QSize(64, 64))
+        self.grid_view.setGridSize(QSize(140, 108))
         self.grid_view.setResizeMode(QListView.Adjust)
         self.grid_view.setMovement(QListView.Static)
         self.grid_view.setSpacing(8)
@@ -3433,45 +3583,25 @@ class FilePane(QWidget):
         new_tab_btn = QToolButton(self)
         new_tab_btn.setText("+")
         new_tab_btn.setToolTip("Neuer Tab (Strg+T)")
-        new_tab_btn.setStyleSheet(_FLAT_BUTTON_STYLE)
+        new_tab_btn.setAutoRaise(True)
         new_tab_btn.clicked.connect(self.new_tab)
 
-        tab_row = QHBoxLayout()
+        self.tab_row_widget = QWidget(self)
+        tab_row = QHBoxLayout(self.tab_row_widget)
         tab_row.setContentsMargins(0, 0, 0, 0)
         tab_row.setSpacing(0)
         tab_row.addWidget(self.tab_bar, 1)
         tab_row.addWidget(new_tab_btn)
+        self.tab_row_widget.setVisible(False)
 
         self.breadcrumb = BreadcrumbBar(self.navigate_to, self)
 
-        # Umschalt-Buttons rechts in der Breadcrumb-Zeile (nach dem Stretch
-        # dort platziert -> landen automatisch am rechten Rand).
-        self.list_view_btn = QToolButton(self)
-        self.list_view_btn.setIcon(QIcon.fromTheme("view-list-details"))
-        self.list_view_btn.setToolTip("Listenansicht")
-        self.list_view_btn.setCheckable(True)
-        self.list_view_btn.setChecked(True)
-
-        self.grid_view_btn = QToolButton(self)
-        self.grid_view_btn.setIcon(QIcon.fromTheme("view-list-icons"))
-        self.grid_view_btn.setToolTip("Kachelansicht")
-        self.grid_view_btn.setCheckable(True)
-
-        view_toggle_group = QButtonGroup(self)
-        view_toggle_group.setExclusive(True)
-        view_toggle_group.addButton(self.list_view_btn)
-        view_toggle_group.addButton(self.grid_view_btn)
-        self._view_toggle_group = view_toggle_group  # Referenz halten (GC)
-
-        self.list_view_btn.clicked.connect(lambda: self._set_view_mode("list"))
-        self.grid_view_btn.clicked.connect(lambda: self._set_view_mode("grid"))
-        self.breadcrumb.layout().addWidget(self.list_view_btn)
-        self.breadcrumb.layout().addWidget(self.grid_view_btn)
+        self.breadcrumb.setVisible(False)  # im Einzelmodus sitzt die Pfadleiste oben im Fenster
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addLayout(tab_row)
+        layout.addWidget(self.tab_row_widget)
         layout.addWidget(self.breadcrumb)
         layout.addWidget(self.view_stack)
 
@@ -3510,20 +3640,57 @@ class FilePane(QWidget):
     def _set_view_mode(self, mode: str) -> None:
         if mode == "grid":
             self.view_stack.setCurrentWidget(self.grid_view)
-            self.grid_view_btn.setChecked(True)
         else:
             self.view_stack.setCurrentWidget(self.view)
-            self.list_view_btn.setChecked(True)
+        for cb in self.on_view_mode:
+            cb(mode)
 
-    def navigate_to(self, path: Path) -> None:
+    def set_show_hidden(self, an: bool) -> None:
+        f = QDir.AllEntries | QDir.NoDotAndDotDot
+        self._show_hidden = an
+        self.model.setFilter(f | QDir.Hidden if an else f)
+        self.refresh()
+
+    def view_mode(self) -> str:
+        return "grid" if self.view_stack.currentWidget() is self.grid_view else "list"
+
+    def set_icon_size(self, groesse: int) -> None:
+        self.grid_view.setIconSize(QSize(groesse, groesse))
+        self.grid_view.setGridSize(QSize(int(groesse * 2.2) + 12, groesse + 44))
+        self.view.setIconSize(QSize(max(16, groesse // 3), max(16, groesse // 3)))
+
+    def go_back(self) -> None:
+        if self._hpos > 0:
+            self._hpos -= 1
+            self.navigate_to(self._hist[self._hpos], _verlauf=True)
+
+    def go_forward(self) -> None:
+        if self._hpos < len(self._hist) - 1:
+            self._hpos += 1
+            self.navigate_to(self._hist[self._hpos], _verlauf=True)
+
+    def can_back(self) -> bool:
+        return self._hpos > 0
+
+    def can_forward(self) -> bool:
+        return self._hpos < len(self._hist) - 1
+
+    def navigate_to(self, path: Path, _verlauf: bool = False) -> None:
         if not path.is_dir():
             return
+        if not _verlauf and not (self._hist and self._hist[self._hpos] == path):
+            del self._hist[self._hpos + 1:]
+            self._hist.append(path)
+            self._hpos = len(self._hist) - 1
         self.current_path = path
+        self._folder_stats = self._scan_folder(path, self._show_hidden)
         index = self.model.index(str(path))
         self.view.setRootIndex(index)
         self.grid_view.setRootIndex(index)
         self.breadcrumb.set_path(path)
         self._update_status()
+        for cb in self.on_navigated:
+            cb(self, path)
 
         # Beim Wechseln über die Tab-Leiste selbst (_on_tab_changed) NICHT
         # zurückschreiben — sonst würde jeder Tab beim Anklicken auf den
@@ -3543,6 +3710,7 @@ class FilePane(QWidget):
         self.tabs.append(path)
         index = self.tab_bar.addTab(path.name or str(path))
         self.tab_bar.setCurrentIndex(index)
+        self.tab_row_widget.setVisible(len(self.tabs) > 1)
 
     def _on_tab_changed(self, index: int) -> None:
         if index < 0 or index >= len(self.tabs):
@@ -3558,6 +3726,7 @@ class FilePane(QWidget):
             return
         del self.tabs[index]
         self.tab_bar.removeTab(index)
+        self.tab_row_widget.setVisible(len(self.tabs) > 1)
 
     def _on_tab_moved(self, from_index: int, to_index: int) -> None:
         path = self.tabs.pop(from_index)
@@ -3590,11 +3759,59 @@ class FilePane(QWidget):
             ArchiveViewerDialog(path, self).exec()
         else:
             open_with_default_app(path)
+            for cb in self.on_file_opened:
+                cb(path)
+
+    @staticmethod
+    def _scan_folder(path: Path, hidden: bool = False) -> tuple[int, int, int]:
+        ordner = dateien = groesse = 0
+        try:
+            with os.scandir(path) as it:
+                for n, e in enumerate(it):
+                    if n >= 50000:
+                        break
+                    if not hidden and e.name.startswith("."):
+                        continue
+                    try:
+                        if e.is_dir(follow_symlinks=False):
+                            ordner += 1
+                        else:
+                            dateien += 1
+                            groesse += e.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        return ordner, dateien, groesse
 
     def _update_status(self) -> None:
-        total = self.model.rowCount(self.view.rootIndex())
-        selected = len(self.selection_model.selectedRows())
-        self._status_callback(f"{selected} von {total} ausgewählt — {self.current_path}")
+        """Statuszeile wie in Dolphin: „3 Ordner, 9 Dateien (245,8 KiB)“, bei Auswahl „2 Dateien ausgewählt (10,2 KiB)“."""
+        pfade = {Path(self.model.filePath(i)) for i in self.selection_model.selectedRows()}
+        if pfade:
+            o = sum(1 for x in pfade if x.is_dir())
+            d = len(pfade) - o
+            groesse = 0
+            for x in pfade:
+                try:
+                    if not x.is_dir():
+                        groesse += x.stat().st_size
+                except OSError:
+                    pass
+            teile = []
+            if o:
+                teile.append(f"{o} Ordner" if o != 1 else "1 Ordner")
+            if d:
+                teile.append(f"{d} Dateien" if d != 1 else "1 Datei")
+            text = ", ".join(teile) + " ausgewählt" + (f" ({format_kib(groesse)})" if d else "")
+        else:
+            o, d, groesse = self._folder_stats
+            teile = []
+            if o or not d:
+                teile.append(f"{o} Ordner" if o != 1 else "1 Ordner")
+            if d:
+                teile.append(f"{d} Dateien" if d != 1 else "1 Datei")
+            text = ", ".join(teile) + (f" ({format_kib(groesse)})" if d else "")
+        self._status_callback(text)
 
     def focus_breadcrumb_edit(self) -> None:
         self.breadcrumb.focus_edit()
@@ -4749,18 +4966,21 @@ class AboutDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self, start_path: Path):
         super().__init__()
-        self.setWindowTitle("fm — Dual-Pane + Projekt-Scaffolder")
+        self.setWindowTitle("Visual Death Dateien")
         self.resize(1400, 800)
         self.setWindowIcon(QIcon.fromTheme("system-file-manager"))
 
         self.status = QStatusBar(self)
         self.setStatusBar(self.status)
-        self.status.showMessage(
-            "F7 Neues Projekt · Strg+C/X/V Kopieren/Ausschneiden/Einfügen · "
-            "F2 Umbenennen · Entf Löschen · F3 Vorschau · F5 Refresh · "
-            "F4 Terminal · Strg+T Neuer Tab · Strg+B Orte-Leiste · "
-            "Drag&Drop zum Verschieben, Strg+Ziehen zum Kopieren"
-        )
+        self.status_text = QLabel("", self)
+        self.status.addWidget(self.status_text, 1)
+        self.zoom = QSlider(Qt.Horizontal, self)
+        self.zoom.setRange(32, 128)
+        self.zoom.setValue(64)
+        self.zoom.setFixedWidth(120)
+        self.zoom.setToolTip("Symbolgröße")
+        self.zoom.valueChanged.connect(self._set_zoom)
+        self.status.addPermanentWidget(self.zoom)
 
         self.clipboard = Clipboard()
         self.left = FilePane(start_path, self._status_from_left, self.clipboard)
@@ -4768,23 +4988,25 @@ class MainWindow(QMainWindow):
         self.left.sibling = self.right
         self.right.sibling = self.left
         self.active_pane = self.left
+        self.left._set_view_mode("grid")   # wie Dolphin: Symbolansicht
+        self.right._set_view_mode("grid")
 
         pane_splitter = QSplitter(Qt.Horizontal, self)
         pane_splitter.addWidget(self.left)
         pane_splitter.addWidget(self.right)
         pane_splitter.setSizes([700, 700])
+        self.right.setVisible(False)       # geteilte Ansicht nur auf Wunsch („Teilen“)
 
         self.bookmarks_panel = BookmarksPanel(
             self._navigate_active_pane, lambda: self.active_pane.current_path, self
         )
-        self.bookmarks_panel.setMinimumWidth(120)
-        self.bookmarks_panel.setMaximumWidth(260)
-        self.bookmarks_panel.setVisible(False)
+        self.bookmarks_panel.setMinimumWidth(150)
+        self.bookmarks_panel.setMaximumWidth(300)
 
         top_splitter = QSplitter(Qt.Horizontal, self)
         top_splitter.addWidget(self.bookmarks_panel)
         top_splitter.addWidget(pane_splitter)
-        top_splitter.setSizes([160, 1240])
+        top_splitter.setSizes([190, 1210])
         top_splitter.setStretchFactor(0, 0)
         top_splitter.setStretchFactor(1, 1)
 
@@ -4795,7 +5017,71 @@ class MainWindow(QMainWindow):
         main_splitter.addWidget(top_splitter)
         main_splitter.addWidget(self.terminal_panel)
         main_splitter.setSizes([650, 250])
-        self.setCentralWidget(main_splitter)
+
+        # Obere Leiste wie in Dolphin: Zurück/Vor, Ansicht, Pfad, Teilen, Suche, Menü
+        leiste = QWidget(self)
+        zeile = QHBoxLayout(leiste)
+        zeile.setContentsMargins(6, 4, 6, 4)
+        zeile.setSpacing(4)
+        self.back_btn = QToolButton(self)
+        self.back_btn.setIcon(QIcon.fromTheme("go-previous"))
+        self.back_btn.setToolTip("Zurück")
+        self.back_btn.setAutoRaise(True)
+        self.back_btn.clicked.connect(lambda: self.active_pane.go_back())
+        self.fwd_btn = QToolButton(self)
+        self.fwd_btn.setIcon(QIcon.fromTheme("go-next"))
+        self.fwd_btn.setToolTip("Vor")
+        self.fwd_btn.setAutoRaise(True)
+        self.fwd_btn.clicked.connect(lambda: self.active_pane.go_forward())
+        self.view_btn = QToolButton(self)
+        self.view_btn.setIcon(QIcon.fromTheme("view-list-icons"))
+        self.view_btn.setToolTip("Ansicht")
+        self.view_btn.setAutoRaise(True)
+        self.view_btn.setPopupMode(QToolButton.InstantPopup)
+        view_menu_top = QMenu(self.view_btn)
+        view_menu_top.addAction(QIcon.fromTheme("view-list-icons"), "Symbole", lambda: self._set_view("grid"))
+        view_menu_top.addAction(QIcon.fromTheme("view-list-details"), "Details", lambda: self._set_view("list"))
+        self.view_btn.setMenu(view_menu_top)
+        self.top_breadcrumb = BreadcrumbBar(lambda pfad: self.active_pane.navigate_to(pfad), self)
+        self.split_btn = QToolButton(self)
+        self.split_btn.setIcon(QIcon.fromTheme("view-split-left-right"))
+        self.split_btn.setText("Teilen")
+        self.split_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.split_btn.setToolTip("Ansicht teilen: zweiter Ordner daneben")
+        self.split_btn.setAutoRaise(True)
+        self.split_btn.setCheckable(True)
+        self.split_btn.toggled.connect(self._apply_split)
+        self.search_btn = QToolButton(self)
+        self.search_btn.setIcon(QIcon.fromTheme("edit-find"))
+        self.search_btn.setToolTip("Suchen (Strg+F)")
+        self.search_btn.setAutoRaise(True)
+        self.search_btn.clicked.connect(lambda: self.active_pane.open_search())
+        self.menu_btn = QToolButton(self)
+        self.menu_btn.setIcon(QIcon.fromTheme("application-menu"))
+        self.menu_btn.setToolTip("Menü")
+        self.menu_btn.setAutoRaise(True)
+        self.menu_btn.setPopupMode(QToolButton.InstantPopup)
+        self.hamburger_menu = QMenu(self.menu_btn)
+        self.menu_btn.setMenu(self.hamburger_menu)
+        for w in (self.back_btn, self.fwd_btn, self.view_btn):
+            zeile.addWidget(w)
+        zeile.addWidget(self.top_breadcrumb, 100)
+        zeile.addStretch(1)  # hält die Knöpfe rechts, solange die Pfadleiste (geteilte Ansicht) ausgeblendet ist
+        for w in (self.split_btn, self.search_btn, self.menu_btn):
+            zeile.addWidget(w)
+
+        mitte = QWidget(self)
+        spalte = QVBoxLayout(mitte)
+        spalte.setContentsMargins(0, 0, 0, 0)
+        spalte.setSpacing(0)
+        spalte.addWidget(leiste)
+        spalte.addWidget(main_splitter, 1)
+        self.setCentralWidget(mitte)
+
+        for pane in (self.left, self.right):
+            pane.on_navigated.append(self._pane_navigated)
+            pane.on_file_opened.append(self.bookmarks_panel.note_file)
+            pane.on_view_mode.append(lambda modus, p=pane: self._view_mode_changed(p, modus))
 
         self.left.view.clicked.connect(lambda _: self._set_active(self.left))
         self.left.grid_view.clicked.connect(lambda _: self._set_active(self.left))
@@ -4808,10 +5094,15 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+B"), self, activated=self._toggle_bookmarks)
         QShortcut(QKeySequence("Ctrl+D"), self, activated=lambda: self.bookmarks_panel.add_current())
         QShortcut(QKeySequence("F6"), self, activated=self._open_system_manager)
+        QShortcut(QKeySequence("Alt+Left"), self, activated=lambda: self.active_pane.go_back())
+        QShortcut(QKeySequence("Alt+Right"), self, activated=lambda: self.active_pane.go_forward())
+        QShortcut(QKeySequence("Alt+Up"), self, activated=lambda: self.active_pane.go_up())
+        QShortcut(QKeySequence("Ctrl+Shift+S"), self, activated=lambda: self.split_btn.toggle())
 
         self.system_manager: SystemManagerDialog | None = None
 
         self._build_menu_bar()
+        self._sync_top()
 
         # Update-Suche: einmal kurz nach dem Start, danach alle 6 Stunden.
         # FM_NO_UPDATE_CHECK=1 schaltet sie ab (Tests, Offline-Betrieb).
@@ -4846,7 +5137,7 @@ class MainWindow(QMainWindow):
             return
         self._update_manual = manual
         if manual:
-            self.status.showMessage("Suche nach Updates …")
+            self._meldung("Suche nach Updates …")
         thread = QThread(self)
         worker = UpdateWorker()
         worker.moveToThread(thread)
@@ -4859,7 +5150,7 @@ class MainWindow(QMainWindow):
     def _on_update_result(self, info: dict) -> None:
         manual = self._update_manual
         if info["applied"]:
-            self.status.showMessage(f"fm {info['latest']} installiert — Neustart aktiviert es")
+            self._meldung(f"fm {info['latest']} installiert — Neustart aktiviert es")
             text = f"fm wurde auf {info['latest']} aktualisiert.\n\nJetzt neu starten?"
             if info["error"]:
                 text += f"\n\nHinweis: {info['error']}"
@@ -4871,14 +5162,14 @@ class MainWindow(QMainWindow):
         elif info["error"]:
             if manual:
                 QMessageBox.warning(self, "Update fehlgeschlagen", info["error"])
-                self.status.showMessage("Update-Suche fehlgeschlagen")
+                self._meldung("Update-Suche fehlgeschlagen")
         elif manual:
             current = info["current"] or "Entwicklungsstand (noch kein Release)"
             if info["latest"] is None:
                 QMessageBox.information(self, "Updates", f"Es gibt noch keinen Release.\n\nAktuell: {current}")
             else:
                 QMessageBox.information(self, "Updates", f"fm ist aktuell ({current}).")
-            self.status.clearMessage()
+            self._meldung('')
 
     def _restart(self) -> None:
         subprocess.Popen([sys.executable, *sys.argv])
@@ -4917,7 +5208,8 @@ class MainWindow(QMainWindow):
         # Ein zweiter Shortcut mit derselben Sequenz auf Fenster-Ebene
         # würde Qt als "ambiguous" werten -> beide feuern dann gar nicht
         # mehr. Die "\t..."-Suffixe sind daher rein optische Hinweise.
-        menu_bar = self.menuBar()
+        menu_bar = self.hamburger_menu
+        self.menuBar().setVisible(False)
 
         file_menu = menu_bar.addMenu("&Datei")
         file_menu.addAction("Neuer Ordner", lambda: self.active_pane.create_folder())
@@ -4947,6 +5239,10 @@ class MainWindow(QMainWindow):
         view_menu.addAction("Listenansicht", lambda: self.active_pane._set_view_mode("list"))
         view_menu.addAction("Kachelansicht", lambda: self.active_pane._set_view_mode("grid"))
         view_menu.addSeparator()
+        hidden_action = view_menu.addAction("Versteckte Dateien anzeigen")
+        hidden_action.setCheckable(True)
+        hidden_action.setShortcut(QKeySequence("Ctrl+H"))
+        hidden_action.toggled.connect(self._toggle_hidden)
         view_menu.addAction("Vorschau\tF3", lambda: self.active_pane.preview_selection())
         view_menu.addSeparator()
         view_menu.addAction("Terminal ein-/ausblenden\tF4", self._toggle_terminal)
@@ -4980,29 +5276,79 @@ class MainWindow(QMainWindow):
     def _show_about(self) -> None:
         AboutDialog(self).exec()
 
+    def _meldung(self, text: str) -> None:
+        self.status_text.setText(text)
+
     def _set_active(self, pane: FilePane) -> None:
         self.active_pane = pane
+        self._sync_top()
+
+    def _sync_top(self) -> None:
+        pane = self.active_pane
+        self.top_breadcrumb.set_path(pane.current_path)
+        self.back_btn.setEnabled(pane.can_back())
+        self.fwd_btn.setEnabled(pane.can_forward())
+        self.setWindowTitle(f"{pane.current_path.name or pane.current_path} — Visual Death Dateien")
+        self.view_btn.setIcon(QIcon.fromTheme("view-list-icons" if pane.view_mode() == "grid" else "view-list-details"))
+
+    def _pane_navigated(self, pane: FilePane, path: Path) -> None:
+        self.bookmarks_panel.note_place(path)
+        if pane is self.active_pane:
+            self._sync_top()
+
+    def _view_mode_changed(self, pane: FilePane, modus: str) -> None:
+        if pane is self.active_pane:
+            self._sync_top()
+
+    def _set_view(self, modus: str) -> None:
+        self.active_pane._set_view_mode(modus)
+
+    def _toggle_hidden(self, an: bool) -> None:
+        self.left.set_show_hidden(an)
+        self.right.set_show_hidden(an)
+
+    def _set_zoom(self, groesse: int) -> None:
+        self.left.set_icon_size(groesse)
+        self.right.set_icon_size(groesse)
+
+    def _apply_split(self, an: bool) -> None:
+        self.right.setVisible(an)
+        for pane in (self.left, self.right):
+            pane.breadcrumb.setVisible(an)
+        self.top_breadcrumb.setVisible(not an)
+        if not an:
+            self.active_pane = self.left
+        self._sync_top()
 
     def _toggle_active_pane(self) -> None:
         self.active_pane = self.right if self.active_pane is self.left else self.left
         self.active_pane._active_view().setFocus()
 
     def _focus_pathbar(self) -> None:
-        self.active_pane.focus_breadcrumb_edit()
+        if self.top_breadcrumb.isVisible():
+            self.top_breadcrumb.focus_edit()
+        else:
+            self.active_pane.focus_breadcrumb_edit()
 
     def _status_from_left(self, text: str) -> None:
-        self.status.showMessage(f"Links: {text}")
+        self.status_text.setText(text)
 
     def _status_from_right(self, text: str) -> None:
-        self.status.showMessage(f"Rechts: {text}")
+        if hasattr(self, "right") and self.right.isVisible():
+            self.status_text.setText(text)
 
 
 def main() -> None:
     start = Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else Path.home()
+    if "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper():
+        os.environ.setdefault("QT_QPA_PLATFORMTHEME", "kde")  # Farben, Symbole und Schriften des Systems, wie bei Dolphin
     app = QApplication(sys.argv)
     app.setApplicationName("fm")
-    app.setStyle("Fusion")  # einheitliche Basis plattformübergreifend, QSS baut direkt darauf auf
-    app.setStyleSheet(APP_STYLESHEET)
+    if "Breeze" in QStyleFactory.keys() and not os.environ.get("FM_EIGENES_THEMA"):
+        app.setStyle("Breeze")  # wie Dolphin: Stil und Farbschema kommen vom System
+    else:
+        app.setStyle("Fusion")  # ohne Breeze: eigenes dunkles Thema
+        app.setStyleSheet(APP_STYLESHEET)
     window = MainWindow(start)
     window.show()
     sys.exit(app.exec())
