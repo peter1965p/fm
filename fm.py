@@ -4968,7 +4968,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("Visual Death Dateien")
         self.resize(1400, 800)
-        self.setWindowIcon(QIcon.fromTheme("system-file-manager"))
+        self.setWindowIcon(QIcon.fromTheme("visualdeath-dateien", QIcon.fromTheme("system-file-manager")))
 
         self.status = QStatusBar(self)
         self.setStatusBar(self.status)
@@ -5338,12 +5338,35 @@ class MainWindow(QMainWindow):
             self.status_text.setText(text)
 
 
+def ensure_desktop_entry() -> None:
+    """Starterdateien dieses fm auf den Visual-Death-Namen und das Symbol bringen (install.sh legte sie früher mit „fm“ an)."""
+    icon = "visualdeath-dateien" if (QIcon.hasThemeIcon("visualdeath-dateien") or Path("/usr/share/icons/hicolor/48x48/apps/visualdeath-dateien.png").exists()) else None
+    mein_start = str(Path(__file__).resolve().parent / "fm")
+    for datei in (Path.home() / ".local/share/applications").glob("*.desktop"):
+        try:
+            text = datei.read_text()
+        except OSError:
+            continue
+        if datei.name != "fm.desktop" and not re.search(rf"^Exec={re.escape(mein_start)}(\s|$)", text, flags=re.M):
+            continue
+        neu = re.sub(r"^Name=.*$", "Name=Visual Death Dateien", text, count=1, flags=re.M)
+        if icon:
+            neu = re.sub(r"^Icon=.*$", f"Icon={icon}", neu, count=1, flags=re.M)
+        if neu != text:
+            try:
+                datei.write_text(neu)
+            except OSError:
+                pass
+
+
 def main() -> None:
     start = Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else Path.home()
     if "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").upper():
         os.environ.setdefault("QT_QPA_PLATFORMTHEME", "kde")  # Farben, Symbole und Schriften des Systems, wie bei Dolphin
     app = QApplication(sys.argv)
     app.setApplicationName("fm")
+    app.setDesktopFileName("fm")  # Leiste und Menü ordnen das Fenster so dem Starter „Visual Death Dateien“ mit Symbol zu
+    ensure_desktop_entry()
     if "Breeze" in QStyleFactory.keys() and not os.environ.get("FM_EIGENES_THEMA"):
         app.setStyle("Breeze")  # wie Dolphin: Stil und Farbschema kommen vom System
     else:
