@@ -63,6 +63,7 @@ Was im Screenshot zu sehen ist:
 
 **Terminal**
 - Eingebettetes, echtes Terminal unten im Fenster (F4), Shell aus `$SHELL`
+- „Terminal hier öffnen“ (Rechtsklick oder Menü → Datei): startet Visual Death Term im aktuellen oder markierten Ordner, sonst den Systemstandard oder die Konsole
 - Farben, Cursor-Steuerung und Vollbild-Programme wie `vim`, `htop`, `less` funktionieren
 - Mausrad scrollt durch den Verlauf, Knopf „→ aktueller Ordner“ wechselt in den Ordner des aktiven Panes
 

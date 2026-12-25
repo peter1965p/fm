@@ -50,6 +50,25 @@ class OberflaecheTest(unittest.TestCase):
         self.w.close()
         self.tmp.cleanup()
 
+    def test_terminal_hier_oeffnen_waehlt_term_vor_konsole(self):
+        from unittest import mock
+        ziel = Path("/tmp")
+        with mock.patch("fm.shutil.which", side_effect=lambda n: f"/usr/bin/{n}" if n in ("visual-death-term", "konsole") else None):
+            self.assertEqual(fm.terminal_befehl(ziel), ("/usr/bin/visual-death-term", ["--ordner", "/tmp"]))
+        with mock.patch("fm.shutil.which", side_effect=lambda n: "/usr/bin/konsole" if n == "konsole" else None):
+            self.assertEqual(fm.terminal_befehl(ziel), ("/usr/bin/konsole", ["--workdir", "/tmp"]))
+        with mock.patch("fm.shutil.which", return_value=None):
+            self.assertIsNone(fm.terminal_befehl(ziel))
+
+    def test_terminal_hier_oeffnen_startet_im_aktuellen_ordner(self):
+        from unittest import mock
+        pane = self.w.active_pane
+        with mock.patch("fm.terminal_befehl", return_value=("/bin/true", ["x"])), mock.patch("fm.subprocess.Popen") as popen:
+            pane.open_terminal_here()
+        self.assertEqual(popen.call_args.args[0], ["/bin/true", "x"])
+        self.assertEqual(popen.call_args.kwargs["cwd"], str(pane.current_path))
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+
     def test_statuszeile_wie_dolphin(self):
         self.assertEqual(self.w.status_text.text(), "3 Ordner, 9 Dateien (900 B)")
 

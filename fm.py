@@ -3492,6 +3492,17 @@ class BookmarksPanel(QWidget):
             menu.exec(self.tree.viewport().mapToGlobal(pos))
 
 
+def terminal_befehl(ziel: Path) -> tuple[str, list[str]] | None:
+    """Welches Terminal im Ordner `ziel` gestartet wird: zuerst Visual Death Term, dann der Systemstandard, dann Konsole."""
+    for programm, argumente in (("visual-death-term", ["--ordner", str(ziel)]),
+                                ("x-terminal-emulator", []),
+                                ("konsole", ["--workdir", str(ziel)])):
+        exe = shutil.which(programm)
+        if exe:
+            return exe, argumente
+    return None
+
+
 class FilePane(QWidget):
     def __init__(self, start_path: Path, status_callback, clipboard: Clipboard, parent=None):
         super().__init__(parent)
@@ -3815,6 +3826,19 @@ class FilePane(QWidget):
 
     def focus_breadcrumb_edit(self) -> None:
         self.breadcrumb.focus_edit()
+
+    def open_terminal_here(self) -> None:
+        """Externes Terminal im aktuellen Ordner; ist genau ein Ordner markiert, dort."""
+        ziel = self.current_path
+        markiert = self._selected_paths()
+        if len(markiert) == 1 and markiert[0].is_dir():
+            ziel = markiert[0]
+        befehl = terminal_befehl(ziel)
+        if befehl is None:
+            QMessageBox.warning(self, "Kein Terminal", "Es wurde kein Terminalprogramm gefunden.")
+            return
+        subprocess.Popen([befehl[0], *befehl[1]], cwd=str(ziel), start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def open_search(self) -> None:
         dialog = SearchDialog(self.current_path, self._jump_to_result, self)
@@ -4148,6 +4172,7 @@ class FilePane(QWidget):
         menu.addSeparator()
         menu.addAction("Neuer Ordner", self.create_folder)
         menu.addAction("Neues Projekt (F7)", self.new_project)
+        menu.addAction("Terminal hier öffnen", self.open_terminal_here)
         menu.addSeparator()
         menu.addAction("Neuer Tab (Strg+T)", self.new_tab)
         menu.exec(source_view.viewport().mapToGlobal(pos))
@@ -5214,6 +5239,7 @@ class MainWindow(QMainWindow):
         file_menu = menu_bar.addMenu("&Datei")
         file_menu.addAction("Neuer Ordner", lambda: self.active_pane.create_folder())
         file_menu.addAction("Neues Projekt …\tF7", lambda: self.active_pane.new_project())
+        file_menu.addAction("Terminal hier öffnen", lambda: self.active_pane.open_terminal_here())
         file_menu.addSeparator()
         file_menu.addAction("Neuer Tab\tStrg+T", lambda: self.active_pane.new_tab())
         file_menu.addAction("Tab schließen\tStrg+W", lambda: self.active_pane._close_tab(self.active_pane.tab_bar.currentIndex()))
