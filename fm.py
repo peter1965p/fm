@@ -55,6 +55,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QItemSelectionModel,
+    QMimeData,
     QMimeDatabase,
     QModelIndex,
     QObject,
@@ -65,12 +66,14 @@ from PySide6.QtCore import (
     Qt,
     QThread,
     QTimer,
+    QUrl,
     Signal,
 )
 from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QGuiApplication,
     QIcon,
     QImageReader,
     QKeySequence,
@@ -1540,13 +1543,46 @@ def _dict_to_yaml(data: dict, indent: int = 0) -> str:
 # --------------------------------------------------------------------------
 
 class Clipboard:
-    """Sehr simples geteiltes Clipboard-Objekt — beide Panes bekommen
-    dieselbe Instanz, damit "Kopieren im linken Pane, Einfügen im
-    rechten" funktioniert."""
+    """Kopieren/Ausschneiden läuft über die Zwischenablage des Systems: so lassen sich Dateien auch in andere Programme
+    (Terminal, Chat, Mail, Dateien/Dolphin) einfügen und von dort hierher. Ein einzelnes Bild liegt zusätzlich als Bild darin."""
 
-    def __init__(self):
-        self.paths: list[Path] = []
-        self.mode: str = ""  # "copy" oder "cut"
+    CUT_KDE = "application/x-kde-cutselection"
+    GNOME = "x-special/gnome-copied-files"
+
+    def set(self, paths: list[Path], mode: str) -> None:
+        urls = [QUrl.fromLocalFile(str(p)) for p in paths]
+        daten = QMimeData()
+        daten.setUrls(urls)
+        daten.setText("\n".join(str(p) for p in paths))
+        aktion = "cut" if mode == "cut" else "copy"
+        daten.setData(self.GNOME, "\n".join([aktion] + [bytes(u.toEncoded()).decode() for u in urls]).encode())
+        if mode == "cut":
+            daten.setData(self.CUT_KDE, b"1")
+        elif len(paths) == 1 and paths[0].is_file():
+            leser = QImageReader(str(paths[0]))
+            leser.setAutoTransform(True)
+            bild = leser.read() if leser.canRead() else None
+            if bild is not None and not bild.isNull():
+                daten.setImageData(bild)
+        QGuiApplication.clipboard().setMimeData(daten)
+
+    def clear(self) -> None:
+        QGuiApplication.clipboard().clear()
+
+    @property
+    def paths(self) -> list[Path]:
+        daten = QGuiApplication.clipboard().mimeData()
+        if daten is None or not daten.hasUrls():
+            return []
+        return [Path(u.toLocalFile()) for u in daten.urls() if u.isLocalFile()]
+
+    @property
+    def mode(self) -> str:
+        daten = QGuiApplication.clipboard().mimeData()
+        if daten is None or not daten.hasUrls():
+            return ""
+        ausgeschnitten = bytes(daten.data(self.CUT_KDE)) == b"1" or bytes(daten.data(self.GNOME)).startswith(b"cut")
+        return "cut" if ausgeschnitten else "copy"
 
 
 def move_to_trash(path: Path) -> None:
@@ -3797,7 +3833,7 @@ class FilePane(QWidget):
 
     def _update_status(self) -> None:
         """Statuszeile wie in Dolphin: „3 Ordner, 9 Dateien (245,8 KiB)“, bei Auswahl „2 Dateien ausgewählt (10,2 KiB)“."""
-        pfade = {Path(self.model.filePath(i)) for i in self.selection_model.selectedRows()}
+        pfade = set(self._selected_paths())
         if pfade:
             o = sum(1 for x in pfade if x.is_dir())
             d = len(pfade) - o
@@ -3860,7 +3896,8 @@ class FilePane(QWidget):
     # ----------------------------------------------------------------
 
     def _selected_paths(self) -> list[Path]:
-        indexes = self.selection_model.selectedRows()
+        # nicht selectedRows(): die Kachelansicht markiert nur Spalte 0, dann gilt dort keine Zeile als "ganz markiert"
+        indexes = [i for i in self.selection_model.selectedIndexes() if i.column() == 0]
         return [Path(self.model.filePath(idx)) for idx in indexes]
 
     def _refresh_all(self) -> None:
@@ -3880,44 +3917,42 @@ class FilePane(QWidget):
         paths = self._selected_paths()
         if not paths:
             return
-        self.clipboard.paths = paths
-        self.clipboard.mode = "copy"
-        self._status_callback(f"{len(paths)} Objekt(e) zum Kopieren gemerkt")
+        self.clipboard.set(paths, "copy")
+        self._status_callback(f"{len(paths)} Objekt(e) in die Zwischenablage kopiert")
 
     def cut_selection(self) -> None:
         paths = self._selected_paths()
         if not paths:
             return
-        self.clipboard.paths = paths
-        self.clipboard.mode = "cut"
-        self._status_callback(f"{len(paths)} Objekt(e) zum Verschieben gemerkt")
+        self.clipboard.set(paths, "cut")
+        self._status_callback(f"{len(paths)} Objekt(e) zum Verschieben ausgeschnitten")
 
     def paste(self) -> None:
-        if not self.clipboard.paths:
+        quellen, art = self.clipboard.paths, self.clipboard.mode      # einmal lesen: kommt evtl. aus einem anderen Programm
+        if not quellen:
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
         errors: list[str] = []
         try:
-            for src in self.clipboard.paths:
+            for src in quellen:
                 if not src.exists():
                     continue
                 dest = unique_destination(self.current_path / src.name)
                 try:
-                    if self.clipboard.mode == "copy":
+                    if art == "copy":
                         if src.is_dir():
                             shutil.copytree(src, dest)
                         else:
                             shutil.copy2(src, dest)
-                    elif self.clipboard.mode == "cut":
+                    elif art == "cut":
                         shutil.move(str(src), str(dest))
                 except Exception as exc:
                     errors.append(f"{src.name}: {exc}")
         finally:
             QApplication.restoreOverrideCursor()
 
-        if self.clipboard.mode == "cut" and not errors:
-            self.clipboard.paths = []
-            self.clipboard.mode = ""
+        if art == "cut" and not errors:
+            self.clipboard.clear()
 
         self._refresh_all()
         if errors:
@@ -4136,7 +4171,7 @@ class FilePane(QWidget):
         # konnten Kontextmenü-Aktionen "leer" wirken, wenn die Auswahl
         # zwischenzeitlich nicht sauber im Selection-Model ankam.
         index_at_pos = source_view.indexAt(pos)
-        if index_at_pos.isValid() and index_at_pos not in self.selection_model.selectedRows():
+        if index_at_pos.isValid() and not self.selection_model.isSelected(index_at_pos.siblingAtColumn(0)):
             self.selection_model.select(
                 index_at_pos,
                 QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows,

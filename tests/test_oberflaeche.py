@@ -141,5 +141,38 @@ class OberflaecheTest(unittest.TestCase):
         self.assertEqual(namen, ["Orte", "Fremdgerät", "Zuletzt verwendet", "Geräte"])
 
 
+class ZwischenablageTest(unittest.TestCase):
+    """Kopieren muss in der Zwischenablage des Systems landen, nicht nur im Programm."""
+
+    def test_auswahl_in_der_kachelansicht_zaehlt(self):
+        from PySide6.QtCore import QItemSelectionModel
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.txt").write_text("x")
+            w = fm.MainWindow(Path(d))
+            warten(40)
+            p = w.active_pane
+            p.selection_model.select(p.model.index(str(Path(d) / "a.txt")), QItemSelectionModel.ClearAndSelect)   # nur Spalte 0
+            self.assertEqual([x.name for x in p._selected_paths()], ["a.txt"])
+            w.close()
+
+    def test_bild_kopieren_und_ausschneiden(self):
+        from PySide6.QtGui import QColor, QImage
+        with tempfile.TemporaryDirectory() as d:
+            pfad = Path(d) / "tux.png"
+            bild = QImage(4, 4, QImage.Format_RGB32)
+            bild.fill(QColor("#f5a623"))
+            bild.save(str(pfad))
+            c = fm.Clipboard()
+            c.set([pfad], "copy")
+            daten = APP.clipboard().mimeData()
+            self.assertEqual([u.toLocalFile() for u in daten.urls()], [str(pfad)])
+            self.assertTrue(daten.hasImage())
+            self.assertEqual((c.paths, c.mode), ([pfad], "copy"))
+            c.set([pfad], "cut")
+            self.assertEqual(c.mode, "cut")
+            APP.clipboard().setText("etwas anderes")
+            self.assertEqual(c.paths, [])
+
+
 if __name__ == "__main__":
     unittest.main()
